@@ -570,19 +570,18 @@
 | 03_delete_task.png | Удаление задачи | T-UI3 | ⏳ |
 | 04_archive_task.png | Архивация задачи | T-UI4 | ⏳ |
 | 05_restore_task.png | Восстановление задачи | T-UI5 | ⏳ |
-| 06_view_archive.png | Просмотр архива | T-UI6 | ⏳ |
-| 07_create_section.png | Создание раздела | T-UI7 | ⏳ |
-| 08_edit_section.png | Редактирование раздела | T-UI8 | ⏳ |
-| 09_delete_section.png | Удаление раздела | T-UI9 | ⏳ |
-| 10_archive_section.png | Архивация раздела | T-UI10 | ⏳ |
-| 11_restore_section.png | Восстановление раздела | T-UI11 | ⏳ |
-| 12_add_tag.png | Добавление тега | T-UI12 | ⏳ |
-| 13_filter_feed.png | Фильтрация в Ленте | T-UI13 | ⏳ |
-| 14_kanban_dnd.png | Drag-and-Drop на Канбан-доске | T-UI14 | ⏳ |
-| 15_set_deadline.png | Назначение дедлайна | T-UI15 | ⏳ |
-| 16_notification.png | Уведомление о дедлайне | T-UI16 | ⏳ |
-| 18_stats_columns.png | Статистика: Задачи по колонкам | T-UI18 | ⏳ |
-| 18_stats_completed.png | Статистика: Выполнено за период | T-UI18 | ⏳ |
+| 06_create_section.png | Создание раздела | T-UI7 | ⏳ |
+| 07_edit_section.png | Редактирование раздела | T-UI8 | ⏳ |
+| 08_delete_section.png | Удаление раздела | T-UI9 | ⏳ |
+| 9_archive_section.png | Архивация раздела | T-UI10 | ⏳ |
+| 10_restore_section.png | Восстановление раздела | T-UI11 | ⏳ |
+| 11_add_tag.png | Добавление тега | T-UI12 | ⏳ |
+| 12_filter_feed.png | Фильтрация в Ленте | T-UI13 | ⏳ |
+| 13_kanban_dnd.png | Drag-and-Drop на Канбан-доске | T-UI14 | ⏳ |
+| 14_set_deadline.png | Назначение дедлайна | T-UI15 | ⏳ |
+| 15_notification.png | Уведомление о дедлайне | T-UI16 | ⏳ |
+| 16_stats_columns.png | Статистика: Задачи по колонкам | T-UI18 | ⏳ |
+| 17_stats_completed.png | Статистика: Выполнено за период | T-UI18 | ⏳ |
 | 18_stats_time.png | Статистика: Затраченное время | T-UI18 | ⏳ |
 | 19_theme_switch.png | Смена темы | T-UI19 | ⏳ |
 | 20_tabs.png | Многовкладочный интерфейс | T-UI20 | ⏳ |
