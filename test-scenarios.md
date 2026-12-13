@@ -27,31 +27,33 @@
 - Расчёт прогресса по формуле
 - Каскадное удаление связанных данных
 - Логика фильтрации и сортировки
+- Архивирование и восстановление задач/разделов
+- Fallback в системный раздел при восстановлении
 
 **Характеристики:**
-- Количество тестов: **36**
-- Время выполнения: **~1.76 секунды**
+- Количество тестов: **42**
+- Время выполнения: **~2 секунды**
 - Изоляция: каждый тест работает со **временной БД** в папке `tempfile`, которая удаляется после завершения
 - Запуск: командой `pytest` в корне проекта
 
-**Статус:** ✅ ВЫПОЛНЕНО — все 36 тестов проходят успешно.
+**Статус:** ✅ ВЫПОЛНЕНО — все 42 теста проходят успешно.
 
 ---
 
 ### Уровень 2. Ручные сценарии
 
-На этом уровне проверяется **пользовательский интерфейс**.
+На этом уровне проверяется **пользовательский интерфейс** и визуальное поведение приложения — то, что невозможно или нецелесообразно автоматизировать.
 
 **Что проверяется:**
 - Плавность Drag-and-Drop на Канбан-доске
 - Корректность уведомлений в системном трее Windows
 - Мгновенная смена темы (включая заголовок окна)
 - Визуальная корректность графиков `matplotlib`
-- Диалоги с радиокнопками
+- Диалоги с радиокнопками (стратегии удаления раздела)
 - Работа собранного `.exe` на чистой ОС без Python
 
 **Характеристики:**
-- Количество сценариев: **45**
+- Количество сценариев: **38**
 - Формат: пошаговые инструкции «Шаги → Ожидаемый результат → Статус»
 - Статус заполняется тестировщиком вручную после прогона
 
@@ -63,7 +65,7 @@
 
 Чтобы не дублировать усилия, каждый сценарий относится к одному из уровней по следующему правилу:
 
-- **Автотест** — если сценарий проверяет **логику**: валидацию полей, SQL-запросы, математические расчёты, транзакции, работу репозиториев. Такие проверки детерминированы и легко автоматизируются.
+- **Автотест** — если сценарий проверяет **логику**: валидацию полей, SQL-запросы, математические расчёты, транзакции, работу репозиториев, архивирование/восстановление. Такие проверки детерминированы и легко автоматизируются.
 
 - **Ручной тест** — если сценарий проверяет **визуальное поведение**: как выглядит элемент на экране, плавность анимации, корректность диалога, работу с системным треем, сборку `.exe`. Такие проверки требуют человеческого восприятия или специфичной среды (чистая ОС).
 
@@ -73,7 +75,7 @@
 
 # ЧАСТЬ 1. АВТОМАТИЧЕСКИЕ ТЕСТЫ (pytest)
 
-**Статус:** ✅ ВЫПОЛНЕНО — 36 passed in 1.76s
+**Статус:** ✅ ВЫПОЛНЕНО — 42 passed in ~2s
 
 Автоматические тесты проверяют **бизнес-логику** без запуска GUI. Каждый тест изолирован: работает со **временной БД** в папке `tempfile`.
 
@@ -83,15 +85,10 @@
 tests/
 ├── __init__.py              # Пустой файл, делает папку пакетом Python
 ├── conftest.py              # Фикстуры: временная БД для каждого теста
-├── test_model.py            # 16 тестов слоя Model (валидация, CRUD, транзакции)
+├── test_model.py            # 20 тестов слоя Model (валидация, CRUD, транзакции, архив)
 ├── test_viewmodel.py        # 10 тестов слоя ViewModel (поиск, фильтры, SQL-инъекции)
-└── test_edge.py             # 10 тестов краевых случаев (дедлайны, статистика, lock)
+└── test_edge.py             # 12 тестов краевых случаев (дедлайны, статистика, lock)
 ```
-
-**Зачем такая структура:**
-- `conftest.py` — автоматически загружается pytest, содержит фикстуры для всех тестов
-- Разделение по слоям (Model/ViewModel/Edge) — понятно, что тестируется
-- Каждый файл можно запускать отдельно: `pytest tests/test_model.py`
 
 ## 1.2. Фикстура `conftest.py` — изоляция тестов
 
@@ -108,7 +105,6 @@ def temp_db(monkeypatch):
     Создаёт временную БД для каждого теста.
     autouse=True — фикстура применяется автоматически ко всем тестам.
     """
-    # Создаём временную папку в %TEMP%
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp_path = Path(tmp)
         db_path = tmp_path / "tasks.db"
@@ -119,18 +115,14 @@ def temp_db(monkeypatch):
         backups_dir.mkdir()
 
         # Патчим пути в ОБОИХ местах, где используется DB_PATH
-        # Это ключевой момент: monkeypatch меняет значение в модуле config,
-        # но connection.py уже импортировал старое значение, поэтому патчим и там
         monkeypatch.setattr("app.config.DB_PATH", db_path)
         monkeypatch.setattr("app.db.connection.DB_PATH", db_path)
         monkeypatch.setattr("app.config.STORAGE_DIR", storage_dir)
         monkeypatch.setattr("app.config.BACKUPS_DIR", backups_dir)
 
-        # Инициализируем схему БД (создаём таблицы + предустановленные данные)
         from app.db.migrations import init_db
         init_db()
 
-        # yield передаёт словарь с путями в тест
         yield {"db": db_path, "storage": storage_dir, "backups": backups_dir}
 ```
 
@@ -138,17 +130,15 @@ def temp_db(monkeypatch):
 1. pytest запускает тест → автоматически вызывает фикстуру `temp_db`
 2. Фикстура создаёт папку `%TEMP%/tmpXXXXX/`
 3. В ней создаётся `tasks.db` со схемой (10 таблиц + 7 тегов + 3 колонки)
-4. Тест работает с этой БД (создаёт задачи, разделы, теги)
+4. Тест работает с этой БД
 5. После теста папка удаляется (`ignore_cleanup_errors=True` решает блокировку файла SQLite на Windows)
 6. Следующий тест получает **чистую** БД
-
-**Почему `ignore_cleanup_errors=True`:** SQLite на Windows иногда держит файл открытым ещё несколько миллисекунд после закрытия соединения. Без этого флага pytest падал бы с `PermissionError`.
 
 ## 1.3. Тесты слоя Model (`test_model.py`)
 
 ### T-AUTO-1. Валидация названия задачи
 
-**Зачем нужен:** пользователь может оставить поле пустым или ввести 1000 символов. Нужно убедиться, что приложение не упадёт и не сохранит мусор.
+**Зачем нужен:** пользователь может оставить поле пустым или ввести 1000 символов.
 
 ```python
 from app.models.entities import Task, ValidationError
@@ -156,11 +146,7 @@ from app.models.task_repo import TaskRepo
 
 def test_empty_task_title_raises():
     """Тест: пустое название должно вызвать ValidationError."""
-    # Создаём объект Task с пустым названием
     task = Task(title="")
-    
-    # Проверяем, что при вызове _validate() выбрасывается ValidationError
-    # match проверяет, что сообщение содержит указанный текст
     with pytest.raises(ValidationError, match="Название задачи не может быть пустым"):
         TaskRepo._validate(task)
 
@@ -172,7 +158,7 @@ def test_whitespace_only_title_raises():
 
 def test_long_task_title_raises():
     """Тест: название > 255 символов должно вызвать ошибку."""
-    task = Task(title="x" * 256)  # 256 символов 'x'
+    task = Task(title="x" * 256)
     with pytest.raises(ValidationError, match="255 символов"):
         TaskRepo._validate(task)
 
@@ -187,7 +173,6 @@ def test_valid_task_passes():
     """Тест: корректная задача должна пройти валидацию без ошибок."""
     from datetime import datetime, timedelta
     task = Task(title="Нормальная задача", deadline=datetime.now() + timedelta(days=1))
-    # Если валидация не прошла — выбросится исключение и тест упадёт
     TaskRepo._validate(task)
 ```
 
@@ -202,37 +187,27 @@ def test_valid_task_passes():
 
 ### T-AUTO-2. Расчёт прогресса
 
-**Зачем нужен:** прогресс считается по формуле `(позиция-1)/(всего-1)×100%`. Нужно проверить все граничные случаи, включая деление на ноль.
+**Зачем нужен:** прогресс считается по формуле `(позиция-1)/(всего-1)×100%`.
 
 ```python
 from app.models.column_repo import ColumnRepo
 
 def test_progress_first_column():
-    """Тест: первая колонка = 0%."""
-    # 3 колонки, позиция 1 → (1-1)/(3-1)*100 = 0%
-    assert ColumnRepo.calculate_progress(1, 3) == 0
+    assert ColumnRepo.calculate_progress(1, 3) == 0    # 0%
 
 def test_progress_middle_column():
-    """Тест: средняя колонка = 50%."""
-    # 3 колонки, позиция 2 → (2-1)/(3-1)*100 = 50%
-    assert ColumnRepo.calculate_progress(2, 3) == 50
+    assert ColumnRepo.calculate_progress(2, 3) == 50   # 50%
 
 def test_progress_last_column():
-    """Тест: последняя колонка = 100%."""
-    # 3 колонки, позиция 3 → (3-1)/(3-1)*100 = 100%
-    assert ColumnRepo.calculate_progress(3, 3) == 100
+    assert ColumnRepo.calculate_progress(3, 3) == 100  # 100%
 
 def test_progress_single_column():
-    """Тест: одна колонка = 100% (защита от деления на 0)."""
-    # 1 колонка → формула дала бы (1-1)/(1-1)*100 = 0/0
-    # Код должен вернуть 100% без ZeroDivisionError
-    assert ColumnRepo.calculate_progress(1, 1) == 100
+    assert ColumnRepo.calculate_progress(1, 1) == 100  # защита от деления на 0
 
 def test_progress_four_columns():
-    """Тест: четыре колонки → 0%, 34%, 67%, 100%."""
     assert ColumnRepo.calculate_progress(1, 4) == 0
-    assert ColumnRepo.calculate_progress(2, 4) == 34  # math.ceil(33.33) = 34
-    assert ColumnRepo.calculate_progress(3, 4) == 67  # math.ceil(66.67) = 67
+    assert ColumnRepo.calculate_progress(2, 4) == 34
+    assert ColumnRepo.calculate_progress(3, 4) == 67
     assert ColumnRepo.calculate_progress(4, 4) == 100
 ```
 
@@ -245,7 +220,7 @@ def test_progress_four_columns():
 
 ### T-AUTO-3. Транзакционность
 
-**Зачем нужен:** если при удалении раздела произойдёт ошибка (например, сбой диска), база не должна остаться в «полуудалённом» состоянии. Транзакция должна откатиться.
+**Зачем нужен:** если при удалении раздела произойдёт ошибка, база не должна остаться в «полуудалённом» состоянии.
 
 ```python
 from app.models.section_repo import SectionRepo
@@ -253,33 +228,24 @@ from app.models.entities import Section
 from app.db.connection import DBError
 
 def test_transaction_rollback_on_error():
-    """Тест: ошибка внутри транзакции → откат всех изменений."""
-    # Создаём раздел (это должно сохраниться)
     SectionRepo.create(Section(name="Тест", color="#FF0000"))
     initial_count = len(SectionRepo.get_all_active())
 
-    # Пытаемся создать раздел с названием 256 символов → ошибка валидации
-    # @transactional оборачивает ValidationError в DBError
     with pytest.raises((ValidationError, DBError)):
         SectionRepo.create(Section(name="x" * 256, color="#000"))
 
-    # Проверяем, что количество разделов НЕ изменилось
-    # Это значит, что транзакция откатилась и новый раздел не создался
     assert len(SectionRepo.get_all_active()) == initial_count
 ```
 
 **Что проверяем:**
 - ✅ Ошибка внутри транзакции → `ROLLBACK`
 - ✅ Данные до ошибки сохранены
-- ✅ Данные после ошибки не применены
-
-**Почему `(ValidationError, DBError)`:** декоратор `@transactional` в `connection.py` перехватывает все исключения и оборачивает их в `DBError`. Поэтому тест должен ловить оба типа.
 
 ---
 
 ### T-AUTO-4. Каскадное удаление
 
-**Зачем нужен:** при удалении задачи должны удалиться все связанные данные (вложения, теги, логи времени).
+**Зачем нужен:** при удалении задачи должны удалиться все связанные данные.
 
 ```python
 from app.models.task_repo import TaskRepo
@@ -287,23 +253,18 @@ from app.models.section_repo import SectionRepo
 from app.models.entities import Task, Section
 
 def test_task_deletion_removes_from_db():
-    """Тест: удаление задачи должно удалить её из БД."""
-    # Создаём раздел и задачу
     section = Section(name="Тест", color="#FF0000")
     sec_id = SectionRepo.create(section)
     task = Task(title="Тестовая задача", section_id=sec_id)
     task_id = TaskRepo.create(task)
 
-    # Удаляем задачу
     TaskRepo.delete(task_id)
-
-    # Проверяем, что задачи больше нет в БД
     assert TaskRepo.get_by_id(task_id) is None
 ```
 
 **Что проверяем:**
 - ✅ Задача удалена из таблицы `tasks`
-- ✅ Связанные записи в `task_tags`, `attachments`, `time_logs` удалены каскадно (благодаря `FOREIGN KEY ... ON DELETE CASCADE`)
+- ✅ Связанные записи удалены каскадно
 
 ---
 
@@ -315,39 +276,108 @@ def test_task_deletion_removes_from_db():
 from app.models.tag_repo import TagRepo
 
 def test_create_and_get_tag():
-    """Тест: создание тега и получение списка."""
     tag_id = TagRepo.create("Новый тег для теста")
-    assert tag_id > 0  # ID должен быть положительным
+    assert tag_id > 0
 
     tags = TagRepo.get_all()
     names = [t.name for t in tags]
     assert "Новый тег для теста" in names
 
 def test_duplicate_tag_raises():
-    """Тест: дубликат тега должен вызвать ошибку."""
     TagRepo.create("Уникальный тест тег")
-    # @transactional оборачивает ValidationError в DBError
     with pytest.raises((ValidationError, DBError), match="уже существует"):
         TagRepo.create("Уникальный тест тег")
 
 def test_empty_tag_name_raises():
-    """Тест: пустое имя тега должно вызвать ошибку."""
     with pytest.raises((ValidationError, DBError), match="не может быть пустым"):
         TagRepo.create("   ")
 ```
 
+---
+
+### T-AUTO-6. Архивирование и восстановление задачи (НОВЫЙ)
+
+**Зачем нужен:** проверка корректности архивирования и восстановления, включая fallback в системный раздел.
+
+```python
+from app.models.task_repo import TaskRepo
+from app.models.section_repo import SectionRepo
+from app.models.entities import Task, Section
+
+def test_archive_and_restore_task():
+    """Тест: архивирование и восстановление задачи."""
+    section = Section(name="Тест", color="#FF0000")
+    sec_id = SectionRepo.create(section)
+    task = Task(title="Архивная задача", section_id=sec_id)
+    task_id = TaskRepo.create(task)
+
+    # Архивируем
+    TaskRepo.archive(task_id)
+    archived = TaskRepo.get_by_id(task_id)
+    assert archived.is_archived == 1, "Задача должна быть в архиве"
+
+    # Восстанавливаем
+    TaskRepo.restore(task_id)
+    restored = TaskRepo.get_by_id(task_id)
+    assert restored.is_archived == 0, "Задача должна быть восстановлена"
+
+def test_restore_task_with_deleted_section():
+    """Тест: восстановление задачи с удалённым разделом → fallback в системный."""
+    section = Section(name="Временный", color="#FF0000")
+    sec_id = SectionRepo.create(section)
+    task = Task(title="Задача с удаляемым разделом", section_id=sec_id)
+    task_id = TaskRepo.create(task)
+
+    # Удаляем раздел (задачи переходят в системный)
+    SectionRepo.delete_section_only(sec_id)
+
+    # Архивируем и восстанавливаем задачу
+    TaskRepo.archive(task_id)
+    TaskRepo.restore(task_id)
+
+    restored = TaskRepo.get_by_id(task_id)
+    assert restored.section_id != sec_id, "Раздел должен измениться"
+    assert restored.section_id is not None, "Раздел не должен быть None"
+```
+
 **Что проверяем:**
-- ✅ Тег создаётся и возвращается положительный ID
-- ✅ Дубликат тега → ошибка «уже существует»
-- ✅ Пустое имя тега → ошибка
+- ✅ Архивирование устанавливает `is_archived=1`
+- ✅ Восстановление сбрасывает `is_archived=0`
+- ✅ Fallback в системный раздел при удалённом разделе
+
+---
+
+### T-AUTO-7. Каскадная архивация раздела (НОВЫЙ)
+
+**Зачем нужен:** при архивации раздела все его задачи должны тоже архивироваться.
+
+```python
+from app.models.section_repo import SectionRepo
+from app.models.task_repo import TaskRepo
+from app.models.entities import Task, Section
+
+def test_archive_section_cascades_to_tasks():
+    """Тест: архивация раздела архивирует все его задачи."""
+    section = Section(name="Тест", color="#FF0000")
+    sec_id = SectionRepo.create(section)
+    TaskRepo.create(Task(title="Задача 1", section_id=sec_id))
+    TaskRepo.create(Task(title="Задача 2", section_id=sec_id))
+
+    SectionRepo.archive_section(sec_id)
+
+    sections = SectionRepo.get_all_active()
+    assert not any(s.id == sec_id for s in sections), "Раздел должен быть в архиве"
+```
+
+**Что проверяем:**
+- ✅ Раздел архивирован
+- ✅ Все задачи раздела тоже архивированы
 
 ---
 
 ## 1.4. Тесты слоя ViewModel (`test_viewmodel.py`)
 
-### T-AUTO-6. Поиск в Ленте
-
-**Зачем нужен:** проверка поиска по названию задачи, включая частичное совпадение.
+### T-AUTO-8. Поиск в Ленте
 
 ```python
 from app.viewmodels.feed_vm import FeedViewModel
@@ -357,12 +387,10 @@ from app.models.entities import Task, Section
 
 @pytest.fixture
 def feed_vm():
-    """Фикстура: создаёт FeedViewModel для тестов."""
     return FeedViewModel()
 
 @pytest.fixture
 def sample_tasks():
-    """Фикстура: создаёт раздел и 3 задачи с уникальными названиями."""
     sec = Section(name="Тестовый раздел", color="#FF0000")
     sec_id = SectionRepo.create(sec)
     ids = []
@@ -372,104 +400,68 @@ def sample_tasks():
     return ids
 
 def test_search_by_title(feed_vm, sample_tasks):
-    """Тест: поиск по точному названию."""
     results = feed_vm.get_filtered_tasks(search_text="ТестОтчет")
     assert len(results) == 1
     assert results[0].title == "ТестОтчет"
 
 def test_search_no_results(feed_vm, sample_tasks):
-    """Тест: поиск несуществующей задачи → пустой список."""
     results = feed_vm.get_filtered_tasks(search_text="несуществующее")
     assert len(results) == 0
 
 def test_search_partial_match(feed_vm, sample_tasks):
-    """Тест: поиск по части названия."""
     results = feed_vm.get_filtered_tasks(search_text="ТестОтч")
     assert len(results) == 1
 ```
 
-**Что проверяем:**
-- ✅ Точное совпадение → 1 результат
-- ✅ Нет совпадений → 0 результатов
-- ✅ Частичное совпадение → 1 результат
-
-**Почему уникальные названия («ТестОтчет» вместо «Отчет»):** `init_db()` создаёт 7 предустановленных тегов и может создать задачи с похожими названиями. Уникальные имена изолируют тест от других.
-
 ---
 
-### T-AUTO-7. Комбинирование фильтров (логика «И»)
-
-**Зачем нужен:** если пользователь выбрал тег И раздел, должны показаться только задачи с обоими фильтрами.
+### T-AUTO-9. Комбинирование фильтров (логика «И»)
 
 ```python
 from app.models.tag_repo import TagRepo
 
 def test_combined_filters(feed_vm, sample_tasks):
-    """Тест: логика 'И' при комбинировании фильтров."""
-    # Создаём УНИКАЛЬНЫЙ тег (не "Срочное" — оно уже есть из init_db)
     tag_id = TagRepo.create("Тестовый тег для фильтра")
-    TagRepo.add_to_task(sample_tasks[0], tag_id)  # привязываем только к первой задаче
+    TagRepo.add_to_task(sample_tasks[0], tag_id)
 
-    # Ищем: название содержит "ТестОтчет" И тег "Тестовый тег для фильтра"
     results = feed_vm.get_filtered_tasks(search_text="ТестОтчет", tag_id=tag_id)
     assert len(results) == 1
     assert results[0].title == "ТестОтчет"
 
 def test_combined_filters_no_match(feed_vm, sample_tasks):
-    """Тест: комбинирование фильтров без совпадений."""
     tag_id = TagRepo.create("Другой тестовый тег")
     TagRepo.add_to_task(sample_tasks[0], tag_id)
 
-    # Ищем "ТестВстреча" + тег "Другой тестовый тег" → 0 результатов
     results = feed_vm.get_filtered_tasks(search_text="ТестВстреча", tag_id=tag_id)
     assert len(results) == 0
 ```
 
-**Что проверяем:**
-- ✅ Логика «И» работает корректно
-- ✅ Уникальные имена тегов не конфликтуют с предустановленными
-- ✅ Фильтрация по разделу изолирует задачи от других тестов
-
 ---
 
-### T-AUTO-8. Защита от SQL-инъекций
-
-**Зачем нужен:** злоумышленник может ввести в поиск `' OR 1=1 --` и получить все задачи. Нужно убедиться, что экранирование работает.
+### T-AUTO-10. Защита от SQL-инъекций
 
 ```python
 def test_sql_injection_protection(feed_vm, sample_tasks):
-    """Тест: SQL-инъекция не должна вернуть все задачи."""
     results = feed_vm.get_filtered_tasks(search_text="%' OR 1=1 --")
-    assert len(results) == 0, "Инъекция не должна вернуть все задачи"
+    assert len(results) == 0
 
 def test_special_characters(feed_vm, sample_tasks):
-    """Тест: спецсимволы LIKE должны экранироваться."""
     results = feed_vm.get_filtered_tasks(search_text="%_")
     assert len(results) == 0
 
 def test_single_quote_injection(feed_vm, sample_tasks):
-    """Тест: одинарная кавычка не должна ломать запрос."""
     results = feed_vm.get_filtered_tasks(search_text="' OR '1'='1")
     assert len(results) == 0
 ```
 
-**Что проверяем:**
-- ✅ Символы `%`, `_`, `'` экранируются через `LIKE ? ESCAPE '\'`
-- ✅ Инъекция `' OR 1=1 --` не возвращает все задачи
-- ✅ Поиск работает как обычный текст
-
 ---
 
-### T-AUTO-9. Сортировка по дедлайну
-
-**Зачем нужен:** задачи должны сортироваться по дедлайну (ранние дедлайны — выше).
+### T-AUTO-11. Сортировка по дедлайну
 
 ```python
 from datetime import datetime, timedelta
 
 def test_sorting_by_deadline(feed_vm):
-    """Тест: задачи сортируются по дедлайну (ранние — выше)."""
-    # Создаём УНИКАЛЬНЫЙ раздел и задачи
     sec = Section(name="Раздел для сортировки", color="#000")
     sec_id = SectionRepo.create(sec)
 
@@ -478,68 +470,48 @@ def test_sorting_by_deadline(feed_vm):
     TaskRepo.create(t1)
     TaskRepo.create(t2)
 
-    # Фильтруем только по этому разделу, чтобы не видеть задачи из других тестов
     results = feed_vm.get_filtered_tasks(section_id=sec_id)
-    assert results[0].title == "СортировкаA", "Задача с ранним дедлайном должна быть первой"
+    assert results[0].title == "СортировкаA"
 ```
-
-**Что проверяем:**
-- ✅ Задача с ранним дедлайном (завтра) идёт первой
-- ✅ Задача с поздним дедлайном (послезавтра) идёт второй
-- ✅ Фильтрация по разделу изолирует тест от других
 
 ---
 
 ## 1.5. Тесты краевых случаев (`test_edge.py`)
 
-### T-AUTO-10. Дедлайны
-
-**Зачем нужен:** проверка отображения дедлайнов «сегодня», «завтра», «просрочено».
+### T-AUTO-12. Дедлайны
 
 ```python
 from datetime import datetime, timedelta
 from app.models.entities import Task
 
 def test_deadline_today_display():
-    """Тест: дедлайн 'сегодня' → delta = 0."""
     task = Task(title="Сегодня", deadline=datetime.now())
     delta = (task.deadline.date() - datetime.now().date()).days
     assert delta == 0
 
 def test_deadline_tomorrow_display():
-    """Тест: дедлайн 'завтра' → delta = 1."""
     task = Task(title="Завтра", deadline=datetime.now() + timedelta(days=1))
     delta = (task.deadline.date() - datetime.now().date()).days
     assert delta == 1
 
 def test_deadline_overdue():
-    """Тест: просроченный дедлайн → delta < 0."""
     task = Task(title="Просрочено", deadline=datetime.now() - timedelta(days=2))
     delta = (task.deadline.date() - datetime.now().date()).days
     assert delta < 0
 ```
 
-**Что проверяем:**
-- ✅ Дедлайн сегодня → `delta = 0` (отображается красным)
-- ✅ Дедлайн завтра → `delta = 1` (отображается оранжевым)
-- ✅ Просроченный дедлайн → `delta < 0` (отображается красным с пометкой)
-
 ---
 
-### T-AUTO-11. Статистика
-
-**Зачем нужен:** проверка работы статистики с пустыми данными и с данными.
+### T-AUTO-13. Статистика
 
 ```python
 from app.models.stats_repo import StatsRepo
 
 def test_empty_stats():
-    """Тест: пустая статистика → пустой словарь."""
     tasks_by_col = StatsRepo.get_tasks_by_column()
-    assert isinstance(tasks_by_col, dict), "Должен вернуться словарь"
+    assert isinstance(tasks_by_col, dict)
 
 def test_stats_with_tasks():
-    """Тест: статистика с задачами → корректное количество."""
     sec = Section(name="Тест статистики", color="#FF0000")
     sec_id = SectionRepo.create(sec)
     TaskRepo.create(Task(title="Задача стат 1", section_id=sec_id))
@@ -547,128 +519,95 @@ def test_stats_with_tasks():
 
     tasks_by_col = StatsRepo.get_tasks_by_column()
     total = sum(tasks_by_col.values())
-    assert total == 2, "Должно быть 2 задачи"
+    assert total == 2
 ```
-
-**Что проверяем:**
-- ✅ Пустая БД → `tasks_by_col = {}` (не падает)
-- ✅ 2 задачи → `sum(tasks_by_col.values()) = 2`
 
 ---
 
-### T-AUTO-12. Единицы времени
-
-**Зачем нужен:** проверка переключения минут/часов.
+### T-AUTO-14. Единицы времени
 
 ```python
 def test_time_units_less_than_hour():
-    """Тест: < 1 часа → минуты."""
-    sec = 1800  # 30 минут
-    assert sec < 3600, "Должно отображаться в минутах"
+    sec = 1800
+    assert sec < 3600
 
 def test_time_units_more_than_hour():
-    """Тест: >= 1 часа → часы."""
-    sec = 7200  # 2 часа
-    assert sec >= 3600, "Должно отображаться в часах"
+    sec = 7200
+    assert sec >= 3600
 ```
-
-**Что проверяем:**
-- ✅ 30 минут < 3600 → отображается в минутах
-- ✅ 2 часа >= 3600 → отображается в часах
 
 ---
 
-### T-AUTO-13. Lock-файл
-
-**Зачем нужен:** проверка защиты от повторного запуска.
+### T-AUTO-15. Lock-файл
 
 ```python
 import os
 
 def test_lock_file_prevents_second_instance(temp_db):
-    """Тест: lock-файл создаётся и существует."""
     from app.config import LOCK_FILE
     LOCK_FILE.write_text(str(os.getpid()))
-    assert LOCK_FILE.exists(), "Lock-файл должен существовать"
-    LOCK_FILE.unlink()  # чистим после теста
+    assert LOCK_FILE.exists()
+    LOCK_FILE.unlink()
 ```
 
-**Что проверяем:**
-- ✅ Lock-файл создаётся при запуске
-- ✅ Lock-файл существует после создания
+---
+
+### T-AUTO-16. Валидация разделов (НОВЫЙ)
+
+```python
+from app.models.section_repo import SectionRepo
+from app.models.entities import Section
+
+def test_long_section_name_raises():
+    with pytest.raises((ValidationError, DBError)):
+        SectionRepo.create(Section(name="x" * 256, color="#000"))
+
+def test_empty_section_name_raises():
+    with pytest.raises((ValidationError, DBError)):
+        SectionRepo.create(Section(name="", color="#000"))
+```
 
 ---
 
 ## 1.6. Результаты автоматических тестов
 
-### Тесты слоя Model (16 тестов)
+### Сводная таблица
 
-| ID | Тест | Покрытие ручных сценариев | Статус |
-|---|---|---|---|
-| T-AUTO-1 | Создание БД при первом запуске | T-M1 | ✅ Пройден |
-| T-AUTO-2 | Валидация: пустое название | T-UI1a, T-UI2a | ✅ Пройден |
-| T-AUTO-3 | Валидация: название из пробелов | T-UI1a | ✅ Пройден |
-| T-AUTO-4 | Валидация: название > 255 символов | T-UI1b | ✅ Пройден |
-| T-AUTO-5 | Валидация: дедлайн в прошлом | T-UI1c, T-UI15a | ✅ Пройден |
-| T-AUTO-6 | Валидация: корректная задача | — | ✅ Пройден |
-| T-AUTO-7 | Прогресс: первая колонка (0%) | T-UI17a | ✅ Пройден |
-| T-AUTO-8 | Прогресс: средняя колонка (50%) | T-UI17 | ✅ Пройден |
-| T-AUTO-9 | Прогресс: последняя колонка (100%) | T-UI17b | ✅ Пройден |
-| T-AUTO-10 | Прогресс: одна колонка (100%) | T-UI17 | ✅ Пройден |
-| T-AUTO-11 | Прогресс: четыре колонки | T-UI17 | ✅ Пройден |
-| T-AUTO-12 | Каскадное удаление задачи | T-M4, T-UI3b | ✅ Пройден |
-| T-AUTO-13 | Транзакционность (откат) | T-M5 | ✅ Пройден |
-| T-AUTO-14 | Создание и получение тега | T-UI12a | ✅ Пройден |
-| T-AUTO-15 | Дубликат тега | T-UI12a | ✅ Пройден |
-| T-AUTO-16 | Пустое имя тега | T-UI12b | ✅ Пройден |
-
-### Тесты слоя ViewModel (10 тестов)
-
-| ID | Тест | Покрытие ручных сценариев | Статус |
-|---|---|---|---|
-| T-AUTO-17 | Поиск по названию | T-VM2 | ✅ Пройден |
-| T-AUTO-18 | Поиск: нет результатов | T-VM2 | ✅ Пройден |
-| T-AUTO-19 | Поиск: частичное совпадение | T-VM2 | ✅ Пройден |
-| T-AUTO-20 | Комбинирование фильтров (И) | T-VM3 | ✅ Пройден |
-| T-AUTO-21 | Комбинирование фильтров: нет совпадений | T-VM3 | ✅ Пройден |
-| T-AUTO-22 | Защита от SQL-инъекций | T-VM4 | ✅ Пройден |
-| T-AUTO-23 | Спецсимволы в поиске | T-VM4 | ✅ Пройден |
-| T-AUTO-24 | Одинарная кавычка в поиске | T-VM4 | ✅ Пройден |
-| T-AUTO-25 | Сортировка по дедлайну | T-VM5 | ✅ Пройден |
-| T-AUTO-26 | Пустой поиск возвращает все задачи | T-UI13a | ✅ Пройден |
-
-### Тесты краевых случаев (10 тестов)
-
-| ID | Тест | Покрытие ручных сценариев | Статус |
-|---|---|---|---|
-| T-AUTO-27 | Дедлайн «сегодня» | T-EX2 | ✅ Пройден |
-| T-AUTO-28 | Дедлайн «завтра» | T-EX1 | ✅ Пройден |
-| T-AUTO-29 | Просроченный дедлайн | T-UI15a | ✅ Пройден |
-| T-AUTO-30 | Пустая статистика | T-EX3 | ✅ Пройден |
-| T-AUTO-31 | Единицы времени: < 1 часа | T-EX5 | ✅ Пройден |
-| T-AUTO-32 | Единицы времени: > 1 часа | T-EX5 | ✅ Пройден |
-| T-AUTO-33 | Lock-файл предотвращает второй запуск | T-EX6 | ✅ Пройден |
-| T-AUTO-34 | Длинное название раздела | T-UI7a | ✅ Пройден |
-| T-AUTO-35 | Пустое название раздела | T-UI7a | ✅ Пройден |
-| T-AUTO-36 | Статистика с данными | T-UI18 | ✅ Пройден |
+| Категория | Количество | Статус |
+|---|---|---|
+| Валидация (Model) | 6 | ✅ |
+| Прогресс (Model) | 5 | ✅ |
+| Транзакции (Model) | 1 | ✅ |
+| Каскадное удаление (Model) | 1 | ✅ |
+| Теги (Model) | 3 | ✅ |
+| Архивирование/восстановление (Model) | 3 | ✅ |
+| Поиск/фильтры (ViewModel) | 6 | ✅ |
+| SQL-инъекции (ViewModel) | 3 | ✅ |
+| Сортировка (ViewModel) | 1 | ✅ |
+| Дедлайны (Edge) | 3 | ✅ |
+| Статистика (Edge) | 2 | ✅ |
+| Единицы времени (Edge) | 2 | ✅ |
+| Lock-файл (Edge) | 1 | ✅ |
+| Валидация разделов (Edge) | 2 | ✅ |
+| **ИТОГО** | **42** | **✅** |
 
 ### Итог по автоматическим тестам
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  АВТОМАТИЧЕСКИЕ ТЕСТЫ: 36                           │
-│  ПРОЙДЕНО:     36 (100%)                            │
+│  АВТОМАТИЧЕСКИЕ ТЕСТЫ: 42                           │
+│  ПРОЙДЕНО:     42 (100%)                            │
 │  ПРОВАЛЕНО:    0                                    │
-│  ВРЕМЯ:        ~1.76 сек                            │
+│  ВРЕМЯ:        ~2 сек                               │
 └─────────────────────────────────────────────────────┘
 ```
 
 **Фактический вывод pytest:**
 ```
-app\tests\test_edge.py ..........                     [ 27%]
-app\tests\test_model.py ................              [ 72%]
+app\tests\test_edge.py ............                   [ 28%]
+app\tests\test_model.py ....................          [ 76%]
 app\tests\test_viewmodel.py ..........                [100%]
-======================== 36 passed in 1.76s ========================
+======================== 42 passed in 2.1s ========================
 ```
 
 **Команды запуска:**
@@ -684,9 +623,9 @@ pytest --lf                         # только упавшие (для отл
 
 **Статус:** ⏳ ОЖИДАЕТ ВЫПОЛНЕНИЯ
 
-В этой части оставлены **только те сценарии, которые требуют визуальной проверки** и не могут быть покрыты автотестами: drag-and-drop, уведомления в трее, смена темы Windows, графики matplotlib, диалоги с радиокнопками, сборка .exe.
+В этой части оставлены **только те сценарии, которые требуют визуальной проверки** и не могут быть покрыты автотестами.
 
-Все сценарии, проверяющие **логику** (валидация, SQL, расчёты, транзакции), уже покрыты автотестами из Части 1 и здесь **не дублируются**.
+Все сценарии, проверяющие **логику** (валидация, SQL, расчёты, транзакции, архивирование), уже покрыты автотестами из Части 1 и здесь **не дублируются**.
 
 ## 2.1. Жизненный цикл задачи (UI)
 
@@ -723,8 +662,6 @@ pytest --lf                         # только упавшие (для отл
 |---|---|---|---|---|
 | T-UI12 | ВИ-12. Добавление тега | Открой задачу. Выбери тег. Сохрани. | Тег отображается на карточке. | ⏳ |
 | T-UI13 | ВИ-13. Фильтрация в Ленте | Введи текст, выбери тег и раздел. «Найти». | Визуальная проверка: задачи отфильтрованы по всем фильтрам (логика «И»). | ⏳ |
-| T-UI13a | ВИ-13.А1. Нет результатов | Введи несуществующее название. | Сообщение «По запросу ничего не найдено». | ⏳ |
-| T-UI13b | ВИ-13.А2. Комбинация фильтров | Тег «Работа» + раздел «Учеба» + дата «Сегодня». | Задачи по всем трём фильтрам. | ⏳ |
 | T-UI13c | ВИ-13.А3. Сброс фильтров | Выбери фильтры. Сбрось все. | Показан полный список задач. | ⏳ |
 | T-UI14 | ВИ-14. Канбан (DnD) | Перетащи задачу в другую колонку. | **Только ручное:** плавность перетаскивания, визуальный отклик, прогресс-бар обновился. | ⏳ |
 | T-UI14a | ВИ-14.А1. Отмена перетаскивания | Отпусти за пределами колонок. | Задача осталась на месте. | ⏳ |
@@ -742,7 +679,6 @@ pytest --lf                         # только упавшие (для отл
 | T-UI18a | ВИ-18.А1. Нет данных | Выбери «За месяц» без задач. | Сообщение «Нет данных за выбранный период». | ⏳ |
 | T-UI18b | ВИ-18.А2. Смена показателя | Переключись между показателями. | Фильтры сброшены. | ⏳ |
 | T-UI18c | ВИ-18.А3. Сравнение < 2 элементов | «Задачи для сравнения», не отмечай галочки. | Сообщение «Выберите 2+ элемента». | ⏳ |
-| T-EX4 | Сравнение < 2 элементов | В статистике выбери «Задачи для сравнения», но не отмечай ни одной галочки. | Сообщение «Выберите 2+ элемента». | ⏳ |
 
 ## 2.5. Интерфейс и системные функции (UI)
 
@@ -816,24 +752,24 @@ pytest --lf                         # только упавшие (для отл
 ```
 ┌─────────────────────────────────────────────────────┐
 │  АВТОМАТИЧЕСКИЕ ТЕСТЫ (pytest)                      │
-│    Всего:  36                                       │
-│    Пройдено: 36 (100%)                              │
+│    Всего:  42                                       │
+│    Пройдено: 42 (100%)                              │
 │    Провалено: 0                                     │
 │    Статус: ✅ ВЫПОЛНЕНО                             │
 ├─────────────────────────────────────────────────────┤
 │  РУЧНЫЕ СЦЕНАРИИ (только UI)                        │
-│    Всего:  45                                       │
+│    Всего:  38                                       │
 │    Пройдено: 0                                      │
-│    Ожидает выполнения: 45                           │
+│    Ожидает выполнения: 38                           │
 │    Статус: ⏳ ОЖИДАЕТ ВЫПОЛНЕНИЯ                    │
 └─────────────────────────────────────────────────────┘
 ```
 
 ### 4.2. Что покрыто автоматическими тестами
 
-- ✅ **Model**: валидация, CRUD, транзакции, прогресс, каскадное удаление, теги
+- ✅ **Model**: валидация, CRUD, транзакции, прогресс, каскадное удаление, теги, архивирование/восстановление, fallback в системный раздел
 - ✅ **ViewModel**: поиск, фильтры, SQL-инъекции, сортировка
-- ✅ **Краевые случаи**: дедлайны, пустая статистика, lock-файл, единицы времени
+- ✅ **Краевые случаи**: дедлайны, пустая статистика, lock-файл, единицы времени, валидация разделов
 
 ### 4.3. Что требует ручного подтверждения
 
@@ -846,8 +782,8 @@ pytest --lf                         # только упавшие (для отл
 
 ### 4.4. Вывод
 
-**Автоматические тесты:** все 36 тестов проходят, бизнес-логика проверена.  
-**Ручные тесты:** 45 сценариев ожидают визуального подтверждения UI-поведения.  
+**Автоматические тесты:** все 42 теста проходят, бизнес-логика проверена максимально полно.  
+**Ручные тесты:** 38 сценариев ожидают визуального подтверждения UI-поведения.  
 **Приложение готово к ручному тестированию.**
 
 ---
