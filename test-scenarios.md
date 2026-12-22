@@ -84,11 +84,6 @@
 - База данных: SQLite 3
 - Библиотека визуализации: matplotlib
 
-### 4.3. Команды запуска
-
-    pytest
-    pytest --cov=app --cov-report=html
-    pytest --lf
 
 ---
 
